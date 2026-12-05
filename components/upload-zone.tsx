@@ -2,9 +2,9 @@
 
 import { useState, useCallback, useRef } from "react";
 import { useDropzone } from "react-dropzone";
-import JSZip from "jszip";
 import { upload } from "@vercel/blob/client";
 import { createUploadSession } from "@/actions/create-session";
+import { createStoredImageZip } from "@/lib/zip-images";
 import { QRCodeSVG } from "qrcode.react";
 
 import { Button } from "@/components/ui/button";
@@ -112,42 +112,37 @@ export function UploadZone() {
       return;
     }
 
+    let phase = "INICIO";
+
     try {
       let previewZipBlob: Blob | null = null;
-      let generateAccessKey = false;
       const accessKey = watermarkFile ? Math.random().toString(36).slice(-8).toUpperCase() : undefined;
 
       if (watermarkFile) {
+        phase = "PROCESSING_WATERMARKS";
         setStatus("PROCESSING_WATERMARKS");
-        generateAccessKey = true;
-        const previewZip = new JSZip();
+        const previews: { name: string; data: Blob }[] = [];
 
         for (let i = 0; i < files.length; i++) {
           const file = files[i];
           const watermarkedBlob = await applyWatermark(file, watermarkFile);
-          previewZip.file(file.name, watermarkedBlob);
+          previews.push({ name: file.name, data: watermarkedBlob });
           setProgress(((i + 1) / files.length) * 100);
         }
 
-        previewZipBlob = await previewZip.generateAsync({ type: "blob", compression: "STORE" });
+        previewZipBlob = await createStoredImageZip(previews);
       }
 
+      phase = "ZIPPING";
       setStatus("ZIPPING");
       setProgress(0);
-      const originalZip = new JSZip();
 
-      files.forEach((file) => {
-        originalZip.file(file.name, file);
-      });
+      const originalZipBlob = await createStoredImageZip(
+        files.map((file) => ({ name: file.name, data: file })),
+        (percent) => setProgress(percent),
+      );
 
-      const originalZipBlob = await originalZip.generateAsync({
-        type: "blob",
-        compression: "DEFLATE",
-        compressionOptions: { level: 6 }
-      }, (metadata) => {
-        setProgress(metadata.percent);
-      });
-
+      phase = "UPLOADING";
       setStatus("UPLOADING");
       setProgress(0);
 
@@ -174,6 +169,7 @@ export function UploadZone() {
         previewUploadUrl = previewBlobResult.url;
       }
 
+      phase = "SAVING";
       setStatus("SAVING");
       const result = await createUploadSession(
         originalBlob.url,
@@ -201,7 +197,8 @@ export function UploadZone() {
       }
 
     } catch (error) {
-      console.error(error);
+      const message = error instanceof Error ? error.message : String(error);
+      console.error(`Erro no processo (${phase}): ${message}`, error);
       alert("Erro no processo. Tente novamente.");
       setStatus("IDLE");
     }
